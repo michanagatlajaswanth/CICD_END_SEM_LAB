@@ -1,0 +1,91 @@
+---
+- name: Deploy TMS backend as Docker container (local)
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+
+  vars:
+    backend_image: "tms-backend:v1"
+    backend_container_name: "tms-backend"
+    backend_port: 8081
+
+  tasks:
+    - name: Ensure Docker service is running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Remove old backend container if exists
+      ansible.builtin.shell: |
+        docker rm -f {{ backend_container_name }} 2>/dev/null || true
+      args:
+        executable: /bin/bash
+
+    - name: Run backend container
+      ansible.builtin.shell: |
+        docker run -d --name {{ backend_container_name }} \
+          -p {{ backend_port }}:{{ backend_port }} \
+          {{ backend_image }}
+      args:
+        executable: /bin/bash
+
+---
+- name: Deploy TMS frontend on Minikube
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+
+  vars:
+    k8s_manifest_path: "../k8s/tms-frontend.yaml"
+
+  tasks:
+    - name: Ensure Docker service is running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Start Minikube (if not running)
+      ansible.builtin.shell: |
+        if ! minikube status 2>/dev/null | grep -q "Running"; then
+          echo "Starting Minikube using Docker driver..."
+          minikube start --driver=docker --memory=2000 --cpus=2
+        else
+          echo "Minikube already running."
+        fi
+      args:
+        executable: /bin/bash
+
+    - name: Copy Kubernetes deployment file
+      ansible.builtin.copy:
+        src: "{{ k8s_manifest_path }}"
+        dest: /tmp/tms-frontend.yaml
+        force: yes
+
+    - name: Apply Kubernetes manifests
+      ansible.builtin.shell: kubectl apply -f /tmp/tms-frontend.yaml
+      args:
+        executable: /bin/bash
+
+    - name: Wait for all pods to be running
+      ansible.builtin.shell: |
+        kubectl get pods --no-headers | grep -v Running || true
+      register: pod_status
+      until: pod_status.stdout == ""
+      retries: 20
+      delay: 10
+      args:
+        executable: /bin/bash
+
+    - name: Display all services
+      ansible.builtin.shell: kubectl get svc
+      register: svc_output
+      args:
+        executable: /bin/bash
+
+    - name: Print services table
+      ansible.builtin.debug:
+        msg: "{{ svc_output.stdout }}"
+
+
